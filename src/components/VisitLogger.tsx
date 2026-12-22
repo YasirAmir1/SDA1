@@ -59,8 +59,6 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
     categories,
     addVisit,
     updateVisit,
-    addProduct,
-    addCategory,
   } = useApp();
 
   const isEditing = Boolean(initialVisit);
@@ -282,8 +280,8 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
     }
   };
 
-  // Add an available item (supports both catalog selection AND manual product/category typing)
-  const handleInsertAvailableItem = async () => {
+  // Add an available item (strictly from the official catalog only)
+  const handleInsertAvailableItem = () => {
     setItemEntryError(null);
     if (!hasValidShopAndDate) {
       setItemEntryError(
@@ -293,10 +291,9 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
     }
 
     const trimmedName = entryProductName.trim();
-    const trimmedCat = entryCategory.trim() || 'أصناف متنوعة';
 
     if (!trimmedName) {
-      setItemEntryError('يرجى اختيار المنتج من القائمة أو كتابة اسم المنتج يدوياً');
+      setItemEntryError('يرجى اختيار منتج من الكتالوج المعتمد أولاً');
       return;
     }
     if (inputQty < 0) {
@@ -304,44 +301,29 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
       return;
     }
 
-    const numericWeight = Number(entryWeightValue) > 0 ? Number(entryWeightValue) : 100;
-    const unitWeightKg =
-      entryWeightUnit === 'kg' ? numericWeight : numericWeight / 1000;
-
-    // Ensure custom category is available in catalog
-    await addCategory(trimmedCat);
-
-    // Match existing catalog product or register custom one cleanly
-    let matchedProd: Product | undefined | null = products.find(
-      (p) =>
-        (selectedCatalogId &&
-          p.id === selectedCatalogId &&
-          p.name === trimmedName &&
-          p.category === trimmedCat) ||
-        (p.name.trim() === trimmedName && p.category.trim() === trimmedCat)
-    );
+    const matchedProd: Product | undefined =
+      products.find(
+        (p) =>
+          (selectedCatalogId && p.id === selectedCatalogId && p.name.trim() === trimmedName) ||
+          p.name.trim() === trimmedName
+      ) || resolveCatalogProductMatch(trimmedName, products);
 
     if (!matchedProd) {
-      matchedProd = await addProduct({
-        name: trimmedName,
-        category: trimmedCat,
-        unitWeightKg,
-        unitWeightInput: numericWeight,
-        weightUnit: entryWeightUnit,
-        unitsPerCarton: entryUnitsPerCarton || 24,
-        isCustom: true,
-      });
-    }
-
-    if (!matchedProd) {
-      setItemEntryError('تعذر تسجيل الصنف الجديد في الكتالوج، يرجى المحاولة مرة أخرى');
+      setItemEntryError(
+        'لا يمكن إضافة منتج غير موجود في الكتالوج. يرجى اختيار منتج من قائمة الكتالوج المعتمدة فقط.'
+      );
       return;
     }
 
+    const resolvedCat = matchedProd.category || 'أصناف متنوعة';
+    const numericWeight = Number(entryWeightValue) > 0 ? Number(entryWeightValue) : matchedProd.unitWeightInput || 100;
+    const unitWeightKg =
+      entryWeightUnit === 'kg' ? numericWeight : numericWeight / 1000;
+
     const existingIndex = items.findIndex(
       (i) =>
-        i.productId === matchedProd!.id ||
-        (i.productName === trimmedName && i.category === trimmedCat)
+        i.productId === matchedProd.id ||
+        (i.productName.trim() === matchedProd.name.trim() && i.category.trim() === resolvedCat.trim())
     );
 
     if (existingIndex >= 0) {
@@ -360,8 +342,8 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
     } else {
       const newItem: VisitItem = {
         productId: matchedProd.id,
-        productName: trimmedName,
-        category: trimmedCat,
+        productName: matchedProd.name,
+        category: resolvedCat,
         qty: inputQty,
         unitWeightKg,
         totalWeightKg: inputQty * unitWeightKg,
@@ -407,7 +389,7 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
     }
   };
 
-  const handleAddUnavailableItem = async () => {
+  const handleAddUnavailableItem = () => {
     setUnavailEntryError(null);
     const trimmedName = unavailProductName.trim();
     const resolvedReason =
@@ -423,16 +405,23 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
     const matchedProd = trimmedName
       ? products.find(
           (p) =>
-            (selectedUnavailableCatalogId && p.id === selectedUnavailableCatalogId) ||
+            (selectedUnavailableCatalogId &&
+              p.id === selectedUnavailableCatalogId &&
+              p.name.trim() === trimmedName) ||
             p.name.trim() === trimmedName
-        )
+        ) || resolveCatalogProductMatch(trimmedName, products)
       : undefined;
+
+    if (trimmedName && !matchedProd) {
+      setUnavailEntryError('يرجى اختيار منتج موجود في الكتالوج فقط.');
+      return;
+    }
 
     const resolvedCategory = matchedProd?.category || 'أصناف غير متوفرة';
 
     const newUnavailable: UnavailableVisitItem = {
       productId: matchedProd?.id || `unavail-${Date.now()}-${Math.floor(Math.random() * 100)}`,
-      productName: trimmedName || (matchedProd ? matchedProd.name : 'صنف غير متوفر'),
+      productName: matchedProd ? matchedProd.name : 'صنف غير متوفر',
       category: resolvedCategory,
       reason: resolvedReason,
     };
@@ -571,12 +560,6 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
   return (
     <div className="max-w-5xl mx-auto space-y-6">
       {/* Shared datalists */}
-      <datalist id="available-categories-datalist">
-        {categories.map((c) => (
-          <option key={c} value={c} />
-        ))}
-      </datalist>
-
       <datalist id="unavailable-reasons-datalist">
         {COMMON_UNAVAILABLE_REASONS.map((r) => (
           <option key={r} value={r} />
@@ -810,7 +793,7 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
                   تسجيل الأصناف المتوفرة عند الزبون
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  اختر المنتج من القائمة أو اكتب اسمه وصنفه يدوياً مع إدخال عدد القطع المتوفرة
+                  اختر المنتج من الكتالوج المعتمد مع إدخال عدد القطع المتوفرة
                 </p>
               </div>
             </div>
@@ -873,14 +856,14 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
 
               <div className="sm:col-span-5">
                 <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  اختر المنتج من القائمة (أو اكتب بياناته بالأسفل)
+                  اختر المنتج من الكتالوج المعتمد
                 </label>
                 <select
                   value={selectedCatalogId}
                   onChange={(e) => handleSelectCatalogProduct(e.target.value)}
                   className="w-full min-h-[44px] sm:min-h-[38px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl sm:rounded-lg text-sm sm:text-xs font-bold text-slate-900 dark:text-white"
                 >
-                  <option value="">-- اختيار من الكتالوج (اختياري) --</option>
+                  <option value="">-- اختيار من الكتالوج المعتمد --</option>
                   {filteredProducts.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} ({formatNumber(p.unitWeightInput, 3)} {p.weightUnit === 'g' ? 'غم' : 'كغم'})
@@ -891,25 +874,35 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
               </div>
             </div>
 
-            {/* Row 2: Editable Category, Product Name, Weight & Qty */}
+            {/* Row 2: Catalog Category, Product Name, Weight & Qty */}
             <div className="grid grid-cols-2 sm:grid-cols-12 gap-3">
               <div className="col-span-2 sm:col-span-3">
                 <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  صنف المنتج (اختيار أو كتابة)
+                  صنف المنتج (من الكتالوج)
                 </label>
-                <input
-                  type="text"
-                  list="available-categories-datalist"
-                  value={entryCategory}
-                  onChange={(e) => setEntryCategory(e.target.value)}
-                  placeholder="مثال: قشطة، جبن 1..."
-                  className="w-full min-h-[44px] sm:min-h-[38px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl sm:rounded-lg text-sm sm:text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-indigo-600 outline-none"
-                />
+                <select
+                  value={categories.includes(entryCategory) ? entryCategory : categories[0] || ''}
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    setEntryCategory(nextCat);
+                    setCatalogCategoryFilter(nextCat);
+                    setSelectedCatalogId('');
+                    setEntryProductName('');
+                  }}
+                  aria-label="صنف المنتج من الكتالوج"
+                  className="w-full min-h-[44px] sm:min-h-[38px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl sm:rounded-lg text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:border-indigo-600 outline-none"
+                >
+                  {categories.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="col-span-2 sm:col-span-4">
                 <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  اسم المنتج (اختيار أو كتابة) <span className="text-rose-500">*</span>
+                  اسم المنتج (من الكتالوج) <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
@@ -926,9 +919,11 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
                       setEntryWeightValue(matched.unitWeightInput);
                       setEntryWeightUnit(matched.weightUnit);
                       setEntryUnitsPerCarton(matched.unitsPerCarton || 24);
+                    } else {
+                      setSelectedCatalogId('');
                     }
                   }}
-                  placeholder="اختر من القائمة أعلاه أو اكتب اسم المنتج هنا..."
+                  placeholder="ابحث واختر اسماً موجوداً في الكتالوج..."
                   className="w-full min-h-[44px] sm:min-h-[38px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl sm:rounded-lg text-sm sm:text-xs font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-indigo-600 outline-none"
                 />
                 <datalist id="visit-catalog-products-suggestions">
@@ -1172,7 +1167,7 @@ export const VisitLogger: React.FC<Props> = ({ initialVisit, onVisitSaved, onCan
               <Package className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto mb-1.5" />
               <div className="text-xs font-bold text-slate-700 dark:text-slate-300">لم يتم تسجيل أصناف متوفرة بعد</div>
               <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">
-                اختر المنتج من القائمة أو اكتب اسمه وصنفه أعلاه لإدراجه في جرد المحل
+                اختر المنتج من الكتالوج المعتمد أعلاه لإدراجه في جرد المحل
               </div>
             </div>
           )}

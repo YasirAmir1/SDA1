@@ -340,6 +340,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [cloudProductOverrides, setCloudProductOverrides] = useState<Map<string, Product & { active: boolean }>>(
     () => new Map()
   );
+  const [isCatalogReplaced, setIsCatalogReplaced] = useState<boolean>(false);
   const [visits, setVisits] = useState<VisitRecord[]>([]);
   const [fieldReports, setFieldReports] = useState<FieldVisitReport[]>([]);
   const [filters, setFilters] = useState<FilterState>(defaultFilters);
@@ -602,8 +603,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const unsubs: Array<() => void> = [];
 
+    // 0. Catalog replacement sentinel (once admin uploads a new catalog, bundled defaults are ignored)
+    const catalogMetaRef = doc(db, 'appMeta', 'catalog');
+    unsubs.push(
+      onSnapshot(
+        catalogMetaRef,
+        (snap) => {
+          setIsCatalogReplaced(snap.exists() && snap.data()?.replaced === true);
+        },
+        (error) => {
+          if (isPermissionDeniedError(error)) {
+            console.warn('Catalog meta sync pending Firestore rules update.');
+            return;
+          }
+          console.warn('Catalog meta listener warning:', error);
+        }
+      )
+    );
+
     // 1. Categories
-    const catsQuery = query(collection(db, 'categories'), where('active', '==', true), limit(100));
+    const catsQuery = query(collection(db, 'categories'), where('active', '==', true), limit(300));
     unsubs.push(
       onSnapshot(
         catsQuery,
@@ -626,7 +645,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     // 2. Product overrides & custom items
-    const productsQuery = query(collection(db, 'products'), limit(200));
+    const productsQuery = query(collection(db, 'products'), limit(1000));
     unsubs.push(
       onSnapshot(
         productsQuery,
@@ -842,12 +861,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currentUser]);
 
-  // Merged Categories & Products (bundled catalog + Firestore overrides/additions)
-  const categories = useMemo(() => {
-    return Array.from(new Set([...DEFAULT_CATEGORIES, ...customCategories].map((c) => c.trim()).filter(Boolean)));
-  }, [customCategories]);
-
+  // Merged Categories & Products (switches exclusively to uploaded catalog once admin replaces it)
   const products = useMemo(() => {
+    if (isCatalogReplaced) {
+      const uploadedOnly: Product[] = [];
+      cloudProductOverrides.forEach((p) => {
+        if (p.active) {
+          uploadedOnly.push(p);
+        }
+      });
+      return uploadedOnly;
+    }
+
     const result: Product[] = [];
     const handledIds = new Set<string>();
 
@@ -871,7 +896,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     return [...customAdditions, ...result];
-  }, [cloudProductOverrides]);
+  }, [isCatalogReplaced, cloudProductOverrides]);
+
+  const categories = useMemo(() => {
+    if (isCatalogReplaced) {
+      return Array.from(
+        new Set(
+          [
+            ...customCategories,
+            ...products.map((p) => p.category || ''),
+          ]
+            .map((c) => c.trim())
+            .filter(Boolean)
+        )
+      );
+    }
+    return Array.from(
+      new Set([...DEFAULT_CATEGORIES, ...customCategories].map((c) => c.trim()).filter(Boolean))
+    );
+  }, [isCatalogReplaced, customCategories, products]);
 
   const mergedVisits = useMemo(() => {
     const list: VisitRecord[] = [];
@@ -1838,7 +1881,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addCategory = useCallback(
     async (category: string): Promise<void> => {
-      if (!currentUser) return;
+      if (!currentUser || currentUser.role !== 'super_admin') return;
       const trimmed = category.trim().slice(0, 100);
       if (!trimmed) return;
       if (categories.includes(trimmed)) return;
@@ -1875,7 +1918,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addProduct = useCallback(
     async (prodData: Omit<Product, 'id' | 'createdAt'>): Promise<Product | null> => {
-      if (!currentUser) return null;
+      if (!currentUser || currentUser.role !== 'super_admin') return null;
       const id = `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const prodRef = doc(db, 'products', id);
       const localCreated: Product = {
@@ -1930,7 +1973,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateProduct = useCallback(
     async (updated: Product): Promise<ActionResult> => {
-      if (!currentUser) return { ok: false, error: 'يجب تسجيل الدخول أولاً' };
+      if (!currentUser || currentUser.role !== 'super_admin') {
+        return { ok: false, error: 'صلاحية تعديل الأصناف لمدير التطبيق فقط' };
+      }
       const safeId = toSafeFirestoreId(updated.id, 'p');
       const prodRef = doc(db, 'products', safeId);
       const prevOverride = cloudProductOverrides.get(safeId);
@@ -2015,7 +2060,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const safeId = toSafeFirestoreId(id, 'p');
       const prodRef = doc(db, 'products', safeId);
-      const builtIn = INITIAL_PRODUCTS.find((p) => p.id === safeId);
+      const builtIn = !isCatalogReplaced
+        ? INITIAL_PRODUCTS.find((p) => p.id === safeId)
+        : undefined;
       const isBuiltIn = Boolean(builtIn);
       const prevOverride = cloudProductOverrides.get(safeId);
 
@@ -2069,30 +2116,191 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.DELETE, `products/${safeId}`);
       }
     },
-    [currentUser, cloudProductOverrides]
+    [currentUser, cloudProductOverrides, isCatalogReplaced]
   );
 
   const importProducts = useCallback(
     async (newItems: Product[]): Promise<ActionResult> => {
-      if (!currentUser) return { ok: false, error: 'يجب تسجيل الدخول أولاً' };
+      if (!currentUser || currentUser.role !== 'super_admin') {
+        return { ok: false, error: 'صلاحية رفع واستبدال الكتالوج لمدير التطبيق فقط' };
+      }
+      const validItems = newItems
+        .filter((item) => item && String(item.name || '').trim().length > 0)
+        .slice(0, 1000);
+      if (validItems.length === 0) {
+        return { ok: false, error: 'الملف لا يحتوي على منتجات صالحة للاستبدال' };
+      }
+
       try {
-        const itemsToSave = newItems.slice(0, 200);
-        const batch = writeBatch(db);
-        for (const item of itemsToSave) {
-          const safeId = toSafeFirestoreId(item.id || `p-${Date.now()}`, 'p');
-          batch.set(
-            doc(db, 'products', safeId),
-            buildProductWritePayload(safeId, { ...item, active: true }, currentUser.id, true)
+        const nowStamp = Date.now();
+        const normalizedProducts: Product[] = validItems.map((item, idx) => ({
+          ...item,
+          id: toSafeFirestoreId(item.id || `prod-imp-${nowStamp}-${idx}`, 'p'),
+          name: String(item.name || '').trim().slice(0, 160),
+          category: String(item.category || 'أصناف متنوعة').trim().slice(0, 100),
+          code: item.code ? String(item.code).trim().slice(0, 80) : undefined,
+          unitsPerCarton: Math.max(1, Math.min(10000, Number(item.unitsPerCarton) || 24)),
+          unitWeightKg: Math.max(0, Math.min(10000, Number(item.unitWeightKg) || 0.1)),
+          unitWeightInput: Math.max(0, Math.min(1000000, Number(item.unitWeightInput) || 100)),
+          weightUnit: item.weightUnit === 'kg' ? 'kg' : 'g',
+          isCustom: false,
+          createdAt: item.createdAt || new Date().toISOString().split('T')[0],
+        }));
+
+        const uniqueCategories = Array.from(
+          new Set(normalizedProducts.map((p) => p.category.trim()).filter(Boolean))
+        );
+        const categoryEntries = await Promise.all(
+          uniqueCategories.map(async (catName) => ({
+            id: `cat-${await sha256Hex(catName)}`.slice(0, 40),
+            name: catName,
+          }))
+        );
+
+        const newProductIds = new Set(normalizedProducts.map((p) => p.id));
+        const newCategoryIds = new Set(categoryEntries.map((c) => c.id));
+
+        // 1. Read existing cloud docs and catalog sentinel in parallel
+        const [existingProdsSnap, existingCatsSnap, existingMetaSnap] = await withTimeout(
+          Promise.all([
+            getDocs(collection(db, 'products')),
+            getDocs(collection(db, 'categories')),
+            getDoc(doc(db, 'appMeta', 'catalog')),
+          ]),
+          15000
+        );
+
+        const existingCatsById = new Map(existingCatsSnap.docs.map((d) => [d.id, d.data()]));
+        const existingProdsById = new Map(existingProdsSnap.docs.map((d) => [d.id, d.data()]));
+
+        // Helper to commit writeBatch chunks safely under Firestore 500-operation cap
+        const commitChunks = async (ops: Array<(batch: ReturnType<typeof writeBatch>) => void>) => {
+          const CHUNK_SIZE = 400;
+          for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+            const batch = writeBatch(db);
+            for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+              op(batch);
+            }
+            await withTimeout(batch.commit(), 20000);
+          }
+        };
+
+        // 2. Write all new products & categories first (avoids empty catalog flash)
+        const setOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+        for (const cat of categoryEntries) {
+          const existingCat = existingCatsById.get(cat.id);
+          if (existingCat) {
+            setOps.push((batch) => {
+              batch.update(doc(db, 'categories', cat.id), {
+                name: cat.name,
+                active: true,
+                createdBy:
+                  typeof existingCat.createdBy === 'string' && existingCat.createdBy
+                    ? existingCat.createdBy
+                    : currentUser.id,
+                updatedAt: serverTimestamp(),
+              });
+            });
+          } else {
+            setOps.push((batch) => {
+              batch.set(doc(db, 'categories', cat.id), {
+                name: cat.name,
+                active: true,
+                createdBy: currentUser.id,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            });
+          }
+        }
+        for (const item of normalizedProducts) {
+          const existingProd = existingProdsById.get(item.id);
+          if (existingProd) {
+            const payload = buildProductWritePayload(
+              item.id,
+              { ...item, active: true },
+              typeof existingProd.createdBy === 'string' && existingProd.createdBy
+                ? existingProd.createdBy
+                : currentUser.id,
+              false
+            );
+            setOps.push((batch) => {
+              batch.update(doc(db, 'products', item.id), payload);
+            });
+          } else {
+            setOps.push((batch) => {
+              batch.set(
+                doc(db, 'products', item.id),
+                buildProductWritePayload(item.id, { ...item, active: true }, currentUser.id, true)
+              );
+            });
+          }
+        }
+        await commitChunks(setOps);
+
+        // 3. Delete all old products & categories NOT present in the new uploaded catalog
+        const deleteOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+        for (const oldDoc of existingProdsSnap.docs) {
+          if (!newProductIds.has(oldDoc.id)) {
+            deleteOps.push((batch) => {
+              batch.delete(oldDoc.ref);
+            });
+          }
+        }
+        for (const oldDoc of existingCatsSnap.docs) {
+          if (!newCategoryIds.has(oldDoc.id)) {
+            deleteOps.push((batch) => {
+              batch.delete(oldDoc.ref);
+            });
+          }
+        }
+        if (deleteOps.length > 0) {
+          await commitChunks(deleteOps);
+        }
+
+        // 4. Mark /appMeta/catalog as replaced so bundled defaults are permanently hidden
+        const catalogMetaRef = doc(db, 'appMeta', 'catalog');
+        if (existingMetaSnap.exists()) {
+          await withTimeout(
+            updateDoc(catalogMetaRef, {
+              replaced: true,
+              replacedBy: currentUser.id,
+              itemCount: normalizedProducts.length,
+              categoryCount: uniqueCategories.length,
+              updatedAt: serverTimestamp(),
+            }),
+            10000
+          );
+        } else {
+          await withTimeout(
+            setDoc(catalogMetaRef, {
+              replaced: true,
+              replacedBy: currentUser.id,
+              itemCount: normalizedProducts.length,
+              categoryCount: uniqueCategories.length,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+            10000
           );
         }
-        await withTimeout(batch.commit(), 15000);
+
+        // 5. Update local UI state immediately
+        const nextMap = new Map<string, Product & { active: boolean }>();
+        for (const item of normalizedProducts) {
+          nextMap.set(item.id, { ...item, active: true });
+        }
+        setIsCatalogReplaced(true);
+        setCustomCategories(uniqueCategories);
+        setCloudProductOverrides(nextMap);
+
         return { ok: true };
       } catch (error) {
         if (isPermissionDeniedError(error)) {
           setIsCatalogRulesPending(true);
           return {
             ok: false,
-            error: 'تعذر استيراد الأصناف سحابياً: يرجى تحديث ونشر قواعد الحماية (Firestore Rules) في لوحة Firebase.',
+            error: 'تعذر استبدال الكتالوج سحابياً: يرجى تحديث ونشر قواعد الحماية (Firestore Rules) في لوحة Firebase.',
           };
         }
         if (error instanceof RequestTimeoutError) {

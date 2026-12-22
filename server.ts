@@ -1578,9 +1578,8 @@ app.post('/api/products/import', requireAuth, requireSuperAdmin, (req: AuthReque
     return;
   }
 
-  const existingKeys = new Set(store.products.map((p) => p.code || p.name));
-  const filteredNew = rawList
-    .filter((p) => p && typeof p.name === 'string' && p.name.trim() && !existingKeys.has(p.code || p.name))
+  const nextProducts: Product[] = rawList
+    .filter((p) => p && typeof p.name === 'string' && p.name.trim())
     .map((p, i) => ({
       id: p.id || `prod-imp-${Date.now()}-${i}`,
       name: p.name.trim(),
@@ -1593,15 +1592,20 @@ app.post('/api/products/import', requireAuth, requireSuperAdmin, (req: AuthReque
       createdAt: p.createdAt || new Date().toISOString().split('T')[0],
     }));
 
-  store.products = [...filteredNew, ...store.products];
-  const mergedCats = new Set([...store.categories, ...filteredNew.map((p) => p.category)]);
-  store.categories = Array.from(mergedCats);
+  if (nextProducts.length === 0) {
+    res.status(400).json({ error: 'لم يتم العثور على منتجات صالحة للاستيراد' });
+    return;
+  }
+
+  store.products = nextProducts;
+  store.categories = Array.from(new Set(nextProducts.map((p) => p.category.trim()).filter(Boolean)));
   persistStore(store);
 
   res.json({
     products: store.products,
     categories: store.categories,
-    importedCount: filteredNew.length,
+    importedCount: nextProducts.length,
+    replaced: true,
   });
 });
 

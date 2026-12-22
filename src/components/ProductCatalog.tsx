@@ -69,6 +69,7 @@ export const ProductCatalog: React.FC = () => {
   const [catalogBanner, setCatalogBanner] = useState<string | null>(null);
   const [confirmDeleteProduct, setConfirmDeleteProduct] = useState<Product | null>(null);
   const [isProcessingFile, setIsProcessingFile] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
 
   const openAddModal = () => {
     setEditingProduct(null);
@@ -259,41 +260,54 @@ export const ProductCatalog: React.FC = () => {
         setImportStatusMessage(`حدث خطأ أثناء قراءة الملف: ${err.message || 'صيغة غير متوافقة'}`);
       } finally {
         setIsProcessingFile(false);
+        if (fileInputRef.current) {
+          fileInputRef.current.value = '';
+        }
       }
     };
 
     reader.readAsBinaryString(file);
   };
 
-  // Confirm and import parsed items into app context
+  // Confirm and completely replace the catalog with parsed items (admin-only)
   const handleConfirmImport = async () => {
-    if (parsedItems.length === 0) return;
+    if (parsedItems.length === 0 || isImporting) return;
 
-    const newProducts: Product[] = parsedItems.map((item, idx) => {
-      const weightInGrams = item.unitWeightKg < 1 ? Math.round(item.unitWeightKg * 1000) : item.unitWeightKg;
-      const weightUnit = item.unitWeightKg < 1 ? 'g' : 'kg';
+    setIsImporting(true);
+    setImportStatusMessage(null);
+    try {
+      const newProducts: Product[] = parsedItems.map((item, idx) => {
+        const weightInGrams =
+          item.unitWeightKg < 1 ? Math.round(item.unitWeightKg * 1000) : item.unitWeightKg;
+        const weightUnit = item.unitWeightKg < 1 ? 'g' : 'kg';
 
-      return {
-        id: `prod-imp-${Date.now()}-${idx}`,
-        name: item.name,
-        category: item.category,
-        code: item.code || undefined,
-        unitsPerCarton: item.unitsPerCarton || 24,
-        unitWeightKg: item.unitWeightKg,
-        unitWeightInput: weightInGrams,
-        weightUnit,
-        createdAt: new Date().toISOString().split('T')[0],
-      };
-    });
+        return {
+          id: `prod-imp-${Date.now()}-${idx}`,
+          name: item.name,
+          category: item.category,
+          code: item.code || undefined,
+          unitsPerCarton: item.unitsPerCarton || 24,
+          unitWeightKg: item.unitWeightKg,
+          unitWeightInput: weightInGrams,
+          weightUnit,
+          createdAt: new Date().toISOString().split('T')[0],
+        };
+      });
 
-    const res = await importProducts(newProducts);
-    if (!res.ok) {
-      setImportStatusMessage(res.error || 'تعذر استيراد الأصناف');
-      return;
+      const res = await importProducts(newProducts);
+      if (!res.ok) {
+        setImportStatusMessage(res.error || 'تعذر استبدال الكتالوج بالأصناف الجديدة');
+        return;
+      }
+      setParsedItems([]);
+      setImportStatusMessage(null);
+      setIsImportExcelModalOpen(false);
+      setCatalogBanner(
+        `تم استبدال الكتالوج بالكامل وحذف الأصناف والمنتجات القديمة وعرض (${newProducts.length}) منتج جديد بنجاح.`
+      );
+    } finally {
+      setIsImporting(false);
     }
-    setParsedItems([]);
-    setIsImportExcelModalOpen(false);
-    setCatalogBanner(`تم استيراد ${newProducts.length} صنف بنجاح وإضافتها إلى كتالوج المنتجات.`);
   };
 
   // Export current catalog to Excel (A4)
@@ -939,6 +953,9 @@ export const ProductCatalog: React.FC = () => {
                   (صنف المنتج · كود المنتج · عدد بالكرتون · اسم المنتج · وزن القطعة الواحدة)
                 </strong>
               </p>
+              <div className="p-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-xl text-amber-900 dark:text-amber-200 font-bold">
+                تنبيه مهم: عند اعتماد هذا الملف سيتم استبدال الكتالوج القديم بالكامل، وحذف جميع الأصناف والمنتجات السابقة، وعرض الكتالوج الجديد فقط لجميع المدراء.
+              </div>
 
               <div className="grid grid-cols-1 sm:flex items-center gap-2.5 pt-1">
                 <button
@@ -1009,25 +1026,28 @@ export const ProductCatalog: React.FC = () => {
             )}
 
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                سيتم دمج الأصناف وتحديث الكتالوج فوراً
+              <span className="text-xs text-amber-700 dark:text-amber-300 font-bold">
+                سيتم استبدال الكتالوج القديم بالكامل وحذف الأصناف والمنتجات السابقة وعرض الكتالوج الجديد فقط
               </span>
 
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
+                  disabled={isImporting}
                   onClick={() => setIsImportExcelModalOpen(false)}
-                  className="min-h-[44px] px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+                  className="min-h-[44px] px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 rounded-xl cursor-pointer"
                 >
                   إلغاء
                 </button>
                 <button
                   type="button"
-                  disabled={parsedItems.length === 0}
+                  disabled={parsedItems.length === 0 || isImporting}
                   onClick={handleConfirmImport}
                   className="min-h-[44px] px-5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow-xs cursor-pointer"
                 >
-                  اعتماد واستيراد ({parsedItems.length}) صنف
+                  {isImporting
+                    ? 'جاري استبدال الكتالوج بالكامل...'
+                    : `اعتماد واستبدال الكتالوج بالكامل (${parsedItems.length}) منتج`}
                 </button>
               </div>
             </div>

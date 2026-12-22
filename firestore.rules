@@ -286,6 +286,17 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCatalogMeta(data) {
+      return data.keys().hasAll(['replaced', 'replacedBy', 'itemCount', 'categoryCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['replaced', 'replacedBy', 'itemCount', 'categoryCount', 'createdAt', 'updatedAt'])
+        && data.replaced is bool
+        && isValidId(data.replacedBy)
+        && data.itemCount is number && data.itemCount >= 0 && data.itemCount <= 5000
+        && data.categoryCount is number && data.categoryCount >= 0 && data.categoryCount <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---- Collection Rules ----
     // 1) /test/connection: Optional single-doc connectivity probe (read-only)
     match /test/{docId} {
@@ -295,7 +306,7 @@ service cloud.firestore {
 
     // 2) /appMeta/{metaId}:
     //    - "auth" doc is single-get readable so the login screen knows if initial setup ran.
-    //    - "seed" doc is readable by active staff.
+    //    - "seed" and "catalog" docs are readable by active staff.
     //    - Writes allowed only for super_admin (or first-run admin candidate creating "auth").
     //    - Tightening note: once initial setup is done, isFirstRunAdminCandidate() automatically stops matching.
     match /appMeta/{metaId} {
@@ -303,14 +314,24 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isAdmin() && (
         (metaId == 'auth' && isValidAuthMeta(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time) ||
-        (metaId == 'seed' && isValidSeedMeta(incoming()) && incoming().seededBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time)
+        (metaId == 'seed' && isValidSeedMeta(incoming()) && incoming().seededBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time) ||
+        (metaId == 'catalog' && isValidCatalogMeta(incoming()) && incoming().replacedBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time)
       );
-      allow update: if isAdmin()
-        && metaId == 'seed'
-        && isValidSeedMeta(incoming())
-        && incoming().seededBy == existing().seededBy
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && (
+        (
+          metaId == 'seed'
+          && isValidSeedMeta(incoming())
+          && incoming().seededBy == existing().seededBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+        ) || (
+          metaId == 'catalog'
+          && isValidCatalogMeta(incoming())
+          && incoming().replacedBy == request.auth.uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+        )
+      );
       allow delete: if false;
     }
 
@@ -388,16 +409,16 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
     }
 
-    // 6) /categories/{categoryId}:
+    // 6) /categories/{categoryId}: (Read by authenticated staff, managed exclusively by super_admin)
     match /categories/{categoryId} {
       allow get, list: if isAuthenticatedUser();
-      allow create: if isAuthenticatedUser()
+      allow create: if isAdmin()
         && isValidId(categoryId)
         && isValidCategory(incoming())
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isAuthenticatedUser()
+      allow update: if isAdmin()
         && isValidId(categoryId)
         && isValidCategory(incoming())
         && incoming().createdAt == existing().createdAt
@@ -405,24 +426,24 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(categoryId);
     }
 
-    // 7) /products/{productId}:
+    // 7) /products/{productId}: (Read by authenticated staff, managed exclusively by super_admin)
     match /products/{productId} {
       allow get, list: if isAuthenticatedUser();
-      allow create: if isAuthenticatedUser()
+      allow create: if isAdmin()
         && isValidId(productId)
         && isValidProduct(incoming())
         && incoming().id == productId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isAuthenticatedUser()
+      allow update: if isAdmin()
         && isValidId(productId)
         && isValidProduct(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
-      allow delete: if isAuthenticatedUser() && isValidId(productId);
+      allow delete: if isAdmin() && isValidId(productId);
     }
 
     // 8) /visits/{visitId}:

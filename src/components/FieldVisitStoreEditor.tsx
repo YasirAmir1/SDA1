@@ -58,6 +58,12 @@ const STORE_ACTIVITY_SUGGESTIONS = [
   'استلام طلبية جديدة وتثبيت فاتورة التجهيز',
   'فحص تواريخ الصلاحية وضمان سلامة المخزون',
   'تنشيط الزبون وإعادة تفعيل الطلبات المنتظمة',
+  'تطبيق مبدأ (الأول دخولاً الأول خروجاً FIFO) في ثلاجة الألبان',
+  'فحص درجة برودة الثلاجة والتأكد من سلامة سلسلة التبريد',
+  'سحب المنتجات القريبة من انتهاء الصلاحية واستبدالها بإنتاج جديد',
+  'التعريف بصنف ألبان جديد وإقناع الزبون بتجربته على الرف',
+  'تركيب مواد دعاية وملصقات تسويقية على براد العرض',
+  'جرد مبيعات الأصناف سريعة الحركة (اللبن، القشطة، الأجبان، الزبدة)',
 ];
 
 const STORE_THREAT_SUGGESTIONS = [
@@ -65,6 +71,12 @@ const STORE_THREAT_SUGGESTIONS = [
   'ضيق مساحة العرض أو ازدحام الثلاجة لدى المحل',
   'ضعف حركة الشراء ونقص السيولة عند الزبون',
   'تأخر التوصيل أو نقص بعض الأوزان المطلوبة',
+  'عروض بونص وكميات مجانية من شركات ألبان منافسة',
+  'تذبذب درجة التبريد أو انقطاع الكهرباء وتأثيره على صلاحية الألبان',
+  'استحواذ منتجات المنافسين على الرفوف الأمامية في البراد',
+  'ارتفاع نسبة المرتجع بسبب قرب انتهاء الصلاحية لبعض الأصناف',
+  'تفضيل الزبون لأحجام أو عبوات أرخص من شركات منافسة',
+  'تغيّر موسمي في الطلب على منتجات الألبان والمشروبات الباردة',
 ];
 
 const STORE_RECOMMENDATION_SUGGESTIONS = [
@@ -72,7 +84,49 @@ const STORE_RECOMMENDATION_SUGGESTIONS = [
   'متابعة الزبون أسبوعياً لضمان عدم انقطاع الرف',
   'توفير بضاعة ترويجية أو ستاند عرض خاص بالمحل',
   'تثبيت أولوية التجهيز للطلبية القادمة',
+  'ضبط كميات التجهيز الأسبوعية لتقليل المرتجع وحماية الصلاحية',
+  'التوصية بإطلاق عرض بونص أو خصم كمية لمنافسة الشركات الأخرى',
+  'التنسيق مع قسم التوصيل لإرسال دفعات ذات صلاحية أطول',
+  'تخصيص واجهة أو رف بارز في الثلاجة لأصنافنا الأساسية',
+  'تنبيه صاحب المحل للحفاظ على درجة برودة البراد المناسبة للألبان',
+  'إدخال عبوات أو أوزان جديدة مطلوبة من زبائن المنطقة',
 ];
+
+function normalizeArabicQuery(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ');
+}
+
+function getCatalogProductSuggestions(
+  query: string,
+  products: Product[],
+  maxResults = 10
+): Product[] {
+  const normalized = normalizeArabicQuery(query);
+  if (!normalized) return [];
+
+  const startsWithMatches: Product[] = [];
+  const containsMatches: Product[] = [];
+
+  for (const prod of products) {
+    const normName = normalizeArabicQuery(prod.name || '');
+    const normCat = normalizeArabicQuery(prod.category || '');
+    if (!normName) continue;
+
+    if (normName.startsWith(normalized)) {
+      startsWithMatches.push(prod);
+    } else if (normName.includes(normalized) || normCat.includes(normalized)) {
+      containsMatches.push(prod);
+    }
+  }
+
+  return [...startsWithMatches, ...containsMatches].slice(0, maxResults);
+}
 
 interface Props {
   store: FieldVisitStoreColumn;
@@ -97,8 +151,8 @@ interface Props {
   onAddProductRow: (name?: string, category?: string) => void;
   onRemoveProductRow: (rowId: string) => void;
   onResetDefaultRows: () => void;
-  addCatalogProduct: (product: Omit<Product, 'id' | 'createdAt'>) => Promise<Product | null>;
-  addCategory: (category: string) => Promise<void>;
+  addCatalogProduct?: (product: Omit<Product, 'id' | 'createdAt'>) => Promise<Product | null>;
+  addCategory?: (category: string) => Promise<void>;
   hideBanner?: boolean;
   autoSavedTimestamp?: number | null;
   isAutoSaving?: boolean;
@@ -127,8 +181,6 @@ export const FieldVisitStoreEditor: React.FC<Props> = ({
   onAddProductRow,
   onRemoveProductRow,
   onResetDefaultRows,
-  addCatalogProduct,
-  addCategory,
   hideBanner = false,
   autoSavedTimestamp,
   isAutoSaving = false,
@@ -138,20 +190,49 @@ export const FieldVisitStoreEditor: React.FC<Props> = ({
   const [newThreat, setNewThreat] = useState('');
   const [newRecommendation, setNewRecommendation] = useState('');
 
+  // Catalog categories merged from Product Catalog page (categories + product categories)
+  const catalogCategories = useMemo(() => {
+    const merged = new Set<string>();
+    for (const cat of categories) {
+      const trimmed = cat.trim();
+      if (trimmed) merged.add(trimmed);
+    }
+    for (const prod of products) {
+      const trimmed = (prod.category || '').trim();
+      if (trimmed) merged.add(trimmed);
+    }
+    return Array.from(merged);
+  }, [categories, products]);
+
   // Per-store available item entry state
-  const [selectedAvailableCatalogId, setSelectedAvailableCatalogId] = useState<string>('');
-  const [entryCategory, setEntryCategory] = useState<string>(categories[0] || 'قشطة');
-  const [customCategory, setCustomCategory] = useState<string>('');
+  const [entryCategory, setEntryCategory] = useState<string>(
+    () => categories[0] || products[0]?.category || 'قشطة'
+  );
   const [entryProductName, setEntryProductName] = useState<string>('');
+  const [showAvailableSuggestions, setShowAvailableSuggestions] = useState(false);
   const [matchedCatalogCategory, setMatchedCatalogCategory] = useState<string | null>(null);
   const [itemEntryError, setItemEntryError] = useState<string | null>(null);
 
   // Per-store unavailable item entry state
-  const [selectedUnavailableCatalogId, setSelectedUnavailableCatalogId] = useState<string>('');
   const [unavailProductName, setUnavailProductName] = useState<string>('');
+  const [showUnavailSuggestions, setShowUnavailSuggestions] = useState(false);
   const [unavailReasonSelect, setUnavailReasonSelect] = useState<string>('');
   const [customUnavailReason, setCustomUnavailReason] = useState<string>('');
   const [unavailEntryError, setUnavailEntryError] = useState<string | null>(null);
+
+  const availableSuggestions = useMemo(
+    () => getCatalogProductSuggestions(entryProductName, products),
+    [entryProductName, products]
+  );
+
+  const unavailSuggestions = useMemo(
+    () => getCatalogProductSuggestions(unavailProductName, products),
+    [unavailProductName, products]
+  );
+
+  const activeEntryCategory = catalogCategories.includes(entryCategory)
+    ? entryCategory
+    : catalogCategories[0] || '';
 
   // Shelf matrix custom row quick add
   const [newRowInput, setNewRowInput] = useState('');
@@ -270,88 +351,62 @@ export const FieldVisitStoreEditor: React.FC<Props> = ({
     });
   };
 
-  // Available items handlers
-  const handleSelectAvailableCatalogProduct = (prodId: string) => {
-    setSelectedAvailableCatalogId(prodId);
-    setItemEntryError(null);
-    if (!prodId) {
-      setMatchedCatalogCategory(null);
-      return;
-    }
-    const matched = resolveCatalogProductMatch('', products, prodId);
-    if (matched) {
-      setEntryProductName(matched.name);
-      setEntryCategory(matched.category || categories[0] || 'قشطة');
-      setCustomCategory('');
-      setMatchedCatalogCategory(matched.category || null);
-    }
-  };
-
+  // Available items handlers (catalog-only)
   const handleAvailableProductNameChange = (value: string) => {
     setEntryProductName(value);
+    setShowAvailableSuggestions(value.trim().length > 0);
     setItemEntryError(null);
     const matched = resolveCatalogProductMatch(value, products);
     if (matched) {
-      setSelectedAvailableCatalogId(matched.id);
-      setEntryCategory(matched.category || categories[0] || 'قشطة');
-      setCustomCategory('');
+      setEntryCategory(matched.category || catalogCategories[0] || 'قشطة');
       setMatchedCatalogCategory(matched.category || null);
     } else {
-      setSelectedAvailableCatalogId('');
       setMatchedCatalogCategory(null);
     }
   };
 
-  const handleInsertAvailableItem = async () => {
+  const handleSelectAvailableSuggestion = (prod: Product) => {
+    setEntryProductName(prod.name);
+    setEntryCategory(prod.category || catalogCategories[0] || 'قشطة');
+    setMatchedCatalogCategory(prod.category || null);
+    setItemEntryError(null);
+    setShowAvailableSuggestions(false);
+  };
+
+  const findExactCatalogProduct = (name: string): Product | undefined => {
+    const normalized = normalizeArabicQuery(name);
+    if (!normalized) return undefined;
+    return (
+      resolveCatalogProductMatch(name, products) ||
+      products.find((p) => normalizeArabicQuery(p.name || '') === normalized)
+    );
+  };
+
+  const handleInsertAvailableItem = () => {
     setItemEntryError(null);
     const trimmedName = entryProductName.trim();
 
     if (!trimmedName) {
-      setItemEntryError('يرجى كتابة اسم المنتج');
+      setItemEntryError('يرجى كتابة اسم المنتج واختياره من قائمة اقتراحات الكتالوج');
       return;
     }
 
-    const matchedFromCatalog = resolveCatalogProductMatch(
-      trimmedName,
-      products,
-      selectedAvailableCatalogId
-    );
+    const matchedProd = findExactCatalogProduct(trimmedName);
 
-    const resolvedCat =
-      matchedFromCatalog?.category?.trim() ||
-      (entryCategory === '__custom__'
-        ? customCategory.trim() || 'أصناف متنوعة'
-        : entryCategory.trim() || 'أصناف متنوعة');
-
-    await addCategory(resolvedCat);
-
-    let matchedProd: Product | undefined | null =
-      matchedFromCatalog ||
-      products.find(
-        (p) => p.name.trim() === trimmedName && p.category.trim() === resolvedCat
+    if (!matchedProd) {
+      setItemEntryError(
+        'لا يمكن إضافة منتج غير موجود في الكتالوج. يرجى اختيار منتج من قائمة الاقتراحات المعتمدة.'
       );
-
-    if (!matchedProd) {
-      matchedProd = await addCatalogProduct({
-        name: trimmedName,
-        category: resolvedCat,
-        unitWeightKg: 0.1,
-        unitWeightInput: 100,
-        weightUnit: 'g',
-        unitsPerCarton: 24,
-        isCustom: true,
-      });
-    }
-
-    if (!matchedProd) {
-      setItemEntryError('تعذر تسجيل الصنف الجديد في الكتالوج، يرجى المحاولة مرة أخرى');
       return;
     }
+
+    const resolvedCat = matchedProd.category || catalogCategories[0] || 'أصناف متنوعة';
 
     const alreadyListed = availableItems.some(
       (i) =>
-        i.productId === matchedProd!.id ||
-        (i.productName.trim() === trimmedName && i.category.trim() === resolvedCat)
+        i.productId === matchedProd.id ||
+        (normalizeArabicQuery(i.productName) === normalizeArabicQuery(matchedProd.name) &&
+          i.category.trim() === resolvedCat.trim())
     );
 
     if (alreadyListed) {
@@ -362,7 +417,7 @@ export const FieldVisitStoreEditor: React.FC<Props> = ({
     const unitWeightKg = matchedProd.unitWeightKg > 0 ? matchedProd.unitWeightKg : 0.1;
     const newItem: VisitItem = {
       productId: matchedProd.id,
-      productName: trimmedName,
+      productName: matchedProd.name,
       category: resolvedCat,
       qty: 1,
       unitWeightKg,
@@ -371,9 +426,7 @@ export const FieldVisitStoreEditor: React.FC<Props> = ({
     };
 
     onUpdateStore(store.id, { availableItems: [newItem, ...availableItems] });
-    setSelectedAvailableCatalogId('');
     setEntryProductName('');
-    setCustomCategory('');
     setMatchedCatalogCategory(null);
   };
 
@@ -383,17 +436,7 @@ export const FieldVisitStoreEditor: React.FC<Props> = ({
     });
   };
 
-  // Unavailable items handlers
-  const handleSelectUnavailableCatalogProduct = (prodId: string) => {
-    setSelectedUnavailableCatalogId(prodId);
-    setUnavailEntryError(null);
-    if (!prodId) return;
-    const prod = products.find((p) => p.id === prodId);
-    if (prod) {
-      setUnavailProductName(prod.name);
-    }
-  };
-
+  // Unavailable items handlers (catalog-only when product name is provided)
   const handleInsertUnavailableItem = () => {
     setUnavailEntryError(null);
     const trimmedName = unavailProductName.trim();
@@ -407,17 +450,18 @@ export const FieldVisitStoreEditor: React.FC<Props> = ({
       return;
     }
 
-    const matchedProd = trimmedName
-      ? products.find(
-          (p) =>
-            (selectedUnavailableCatalogId && p.id === selectedUnavailableCatalogId) ||
-            p.name.trim() === trimmedName
-        )
-      : undefined;
+    const matchedProd = trimmedName ? findExactCatalogProduct(trimmedName) : undefined;
+
+    if (trimmedName && !matchedProd) {
+      setUnavailEntryError(
+        'يرجى اختيار منتج موجود في الكتالوج فقط من قائمة الاقتراحات.'
+      );
+      return;
+    }
 
     const newUnavailable: UnavailableVisitItem = {
       productId: matchedProd?.id || `fvr-unavail-${Date.now()}-${Math.floor(Math.random() * 100)}`,
-      productName: trimmedName || (matchedProd ? matchedProd.name : 'صنف غير متوفر'),
+      productName: matchedProd ? matchedProd.name : 'صنف غير متوفر',
       category: matchedProd?.category || 'أصناف غير متوفرة',
       reason: resolvedReason,
     };
@@ -425,7 +469,6 @@ export const FieldVisitStoreEditor: React.FC<Props> = ({
     onUpdateStore(store.id, {
       unavailableItems: [newUnavailable, ...unavailableItems],
     });
-    setSelectedUnavailableCatalogId('');
     setUnavailProductName('');
     setUnavailReasonSelect('');
     setCustomUnavailReason('');
@@ -589,7 +632,7 @@ export const FieldVisitStoreEditor: React.FC<Props> = ({
                   ثانياً: جرد الأصناف المتوفرة لدى المحل
                 </h4>
                 <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                  اختر أو اكتب اسم المنتج ليتم جلب صنفه تلقائياً من كتالوج الأصناف وإدراجه في التقرير
+                  اكتب اسم المنتج واختر من الاقتراحات المعتمدة في كتالوج الأصناف فقط لإدراجه في التقرير
                 </p>
               </div>
           </div>
@@ -599,61 +642,92 @@ export const FieldVisitStoreEditor: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Available Entry Form (Catalog Product -> Auto-fetched Category, no piece/weight) */}
+        {/* Available Entry Form (Category fetched from Product Catalog page) */}
         <div className="p-3 sm:p-4 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-            <div className="sm:col-span-4">
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                اختيار المنتج من كتالوج الأصناف
-              </label>
-              <select
-                value={selectedAvailableCatalogId}
-                onChange={(e) => handleSelectAvailableCatalogProduct(e.target.value)}
-                aria-label="اختيار المنتج من كتالوج الأصناف"
-                className="w-full min-h-[44px] sm:min-h-[40px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-600"
-              >
-                <option value="">-- اختر منتجاً من الكتالوج --</option>
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.category})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="sm:col-span-4">
+            <div className="sm:col-span-5 relative">
               <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
                 اسم المنتج <span className="text-rose-600 dark:text-rose-400">*</span>
               </label>
               <input
                 type="text"
-                list="catalog-products-suggestions"
+                autoComplete="off"
                 value={entryProductName}
                 onChange={(e) => handleAvailableProductNameChange(e.target.value)}
+                onFocus={() => {
+                  if (entryProductName.trim().length > 0) setShowAvailableSuggestions(true);
+                }}
+                onBlur={() => setShowAvailableSuggestions(false)}
                 onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setShowAvailableSuggestions(false);
+                    return;
+                  }
                   if (e.key === 'Enter') {
                     e.preventDefault();
+                    setShowAvailableSuggestions(false);
                     void handleInsertAvailableItem();
                   }
                 }}
-                placeholder="اكتب اسم المنتج أو اختر..."
+                placeholder="اكتب اسم المنتج..."
                 className="w-full min-h-[44px] sm:min-h-[40px] px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-600"
               />
-              <datalist id="catalog-products-suggestions">
-                {products.map((p) => (
-                  <option key={p.id} value={p.name}>
-                    {p.category}
-                  </option>
-                ))}
-              </datalist>
+
+              {showAvailableSuggestions && availableSuggestions.length > 0 && (
+                <div
+                  role="listbox"
+                  aria-label="اقتراحات المنتجات من الكتالوج"
+                  className="absolute z-30 inset-x-0 top-full mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 shadow-xl"
+                >
+                  <table className="w-full text-right text-xs border-collapse">
+                    <thead className="sticky top-0 bg-indigo-50 dark:bg-indigo-950/90 text-indigo-900 dark:text-indigo-200 border-b border-indigo-100 dark:border-indigo-900">
+                      <tr>
+                        <th className="py-1.5 px-2.5 font-black">اسم المنتج</th>
+                        <th className="py-1.5 px-2.5 font-black w-28">الصنف</th>
+                        <th className="py-1.5 px-1.5 w-7 text-center">
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setShowAvailableSuggestions(false)}
+                            aria-label="إغلاق الاقتراحات"
+                            className="text-indigo-600 dark:text-indigo-300 hover:text-indigo-900 cursor-pointer inline-flex items-center justify-center"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {availableSuggestions.map((prod) => (
+                        <tr
+                          key={prod.id}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => handleSelectAvailableSuggestion(prod)}
+                          className="cursor-pointer hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors"
+                        >
+                          <td className="py-2 px-2.5 font-bold text-slate-900 dark:text-slate-100">
+                            {prod.name}
+                          </td>
+                          <td
+                            colSpan={2}
+                            className="py-2 px-2.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 whitespace-nowrap"
+                          >
+                            {prod.category}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
-            <div className="sm:col-span-2 space-y-1.5">
+            <div className="sm:col-span-4 space-y-1.5">
               <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
                 الصنف {matchedCatalogCategory ? '(من الكتالوج)' : ''}
               </label>
               <select
-                value={entryCategory}
+                value={activeEntryCategory}
                 onChange={(e) => {
                   setEntryCategory(e.target.value);
                   setMatchedCatalogCategory(null);
@@ -661,30 +735,15 @@ export const FieldVisitStoreEditor: React.FC<Props> = ({
                 aria-label="اختيار الصنف"
                 className="w-full min-h-[44px] sm:min-h-[40px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-600"
               >
-                {Array.from(
-                  new Set([
-                    ...categories,
-                    ...(matchedCatalogCategory ? [matchedCatalogCategory] : []),
-                  ])
-                ).map((c) => (
+                {catalogCategories.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
                 ))}
-                <option value="__custom__">صنف آخر (كتابة يدوية)...</option>
               </select>
-              {entryCategory === '__custom__' && (
-                <input
-                  type="text"
-                  value={customCategory}
-                  onChange={(e) => setCustomCategory(e.target.value)}
-                  placeholder="اكتب اسم الصنف..."
-                  className="w-full min-h-[42px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-600"
-                />
-              )}
             </div>
 
-            <div className="sm:col-span-2 flex items-end">
+            <div className="sm:col-span-3 flex items-end">
               <button
                 type="button"
                 onClick={handleInsertAvailableItem}
@@ -806,38 +865,84 @@ export const FieldVisitStoreEditor: React.FC<Props> = ({
 
         <div className="p-3 sm:p-4 bg-rose-50/50 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-900/60 rounded-xl space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-            <div className="sm:col-span-6">
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                منتج من الكتالوج <span className="text-slate-500 dark:text-slate-400">(اختياري)</span>
-              </label>
-              <select
-                value={selectedUnavailableCatalogId}
-                onChange={(e) => handleSelectUnavailableCatalogProduct(e.target.value)}
-                className="w-full min-h-[44px] sm:min-h-[40px] px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-slate-100"
-              >
-                <option value="">-- اختياري --</option>
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.category})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="sm:col-span-6">
+            <div className="sm:col-span-12 relative">
               <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
                 اسم المنتج <span className="text-slate-500 dark:text-slate-400">(اختياري)</span>
               </label>
               <input
                 type="text"
+                autoComplete="off"
                 value={unavailProductName}
                 onChange={(e) => {
-                  setUnavailProductName(e.target.value);
+                  const val = e.target.value;
+                  setUnavailProductName(val);
+                  setShowUnavailSuggestions(val.trim().length > 0);
                   setUnavailEntryError(null);
+                }}
+                onFocus={() => {
+                  if (unavailProductName.trim().length > 0) setShowUnavailSuggestions(true);
+                }}
+                onBlur={() => setShowUnavailSuggestions(false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setShowUnavailSuggestions(false);
+                  }
                 }}
                 placeholder="اسم المنتج..."
                 className="w-full min-h-[44px] sm:min-h-[40px] px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-slate-100 outline-none focus:border-rose-600"
               />
+
+              {showUnavailSuggestions && unavailSuggestions.length > 0 && (
+                <div
+                  role="listbox"
+                  aria-label="اقتراحات المنتجات غير المتوفرة من الكتالوج"
+                  className="absolute z-30 inset-x-0 top-full mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 shadow-xl"
+                >
+                  <table className="w-full text-right text-xs border-collapse">
+                    <thead className="sticky top-0 bg-rose-50 dark:bg-rose-950/90 text-rose-900 dark:text-rose-200 border-b border-rose-100 dark:border-rose-900">
+                      <tr>
+                        <th className="py-1.5 px-2.5 font-black">اسم المنتج</th>
+                        <th className="py-1.5 px-2.5 font-black w-28">الصنف</th>
+                        <th className="py-1.5 px-1.5 w-7 text-center">
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setShowUnavailSuggestions(false)}
+                            aria-label="إغلاق الاقتراحات"
+                            className="text-rose-600 dark:text-rose-300 hover:text-rose-900 cursor-pointer inline-flex items-center justify-center"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {unavailSuggestions.map((prod) => (
+                        <tr
+                          key={prod.id}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            setUnavailProductName(prod.name);
+                            setUnavailEntryError(null);
+                            setShowUnavailSuggestions(false);
+                          }}
+                          className="cursor-pointer hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
+                        >
+                          <td className="py-2 px-2.5 font-bold text-slate-900 dark:text-slate-100">
+                            {prod.name}
+                          </td>
+                          <td
+                            colSpan={2}
+                            className="py-2 px-2.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300 whitespace-nowrap"
+                          >
+                            {prod.category}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
             <div className="sm:col-span-9 space-y-2">

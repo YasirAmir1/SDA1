@@ -140,12 +140,16 @@
     },
     "AppMeta": {
       "title": "App Metadata",
-      "description": "Sentinel state tracking one-time bootstrap and sample data initialization.",
+      "description": "Sentinel state tracking one-time bootstrap, sample data initialization, and full admin catalog replacement.",
       "type": "object",
       "properties": {
         "seeded": { "type": "boolean" },
         "seededBy": { "type": "string", "minLength": 1, "maxLength": 128 },
         "initialized": { "type": "boolean" },
+        "replaced": { "type": "boolean" },
+        "replacedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "itemCount": { "type": "number" },
+        "categoryCount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       }
@@ -166,11 +170,11 @@
     },
     "/categories/{categoryId}": {
       "schema": { "$ref": "#/entities/Category" },
-      "description": "Product categories shared across the SDA region."
+      "description": "Product categories shared across the SDA region (admin-write only)."
     },
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "Custom or overridden product catalog entries."
+      "description": "Product catalog entries managed exclusively by super_admin."
     },
     "/visits/{visitId}": {
       "schema": { "$ref": "#/entities/VisitRecord" },
@@ -182,7 +186,7 @@
     },
     "/appMeta/{metaId}": {
       "schema": { "$ref": "#/entities/AppMeta" },
-      "description": "Sentinel documents (`auth` and `seed`) for bootstrap and sample seeding."
+      "description": "Sentinel documents (`auth`, `seed`, and `catalog`) for bootstrap, seeding, and full catalog replacement."
     }
   }
 }
